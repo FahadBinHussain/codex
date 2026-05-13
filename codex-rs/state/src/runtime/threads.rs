@@ -584,6 +584,15 @@ ON CONFLICT(id) DO NOTHING
         Ok(result.rows_affected() > 0)
     }
 
+    pub async fn update_thread_cwd(&self, thread_id: ThreadId, cwd: &Path) -> anyhow::Result<bool> {
+        let result = sqlx::query("UPDATE threads SET cwd = ? WHERE id = ?")
+            .bind(cwd.display().to_string())
+            .bind(thread_id.to_string())
+            .execute(self.pool.as_ref())
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     pub async fn touch_thread_updated_at(
         &self,
         thread_id: ThreadId,
@@ -1625,6 +1634,36 @@ mod tests {
             persisted.git_origin_url.as_deref(),
             Some("git@example.com:openai/codex.git")
         );
+    }
+
+    #[tokio::test]
+    async fn update_thread_cwd_updates_existing_row() {
+        let codex_home = unique_temp_dir();
+        let runtime = StateRuntime::init(codex_home.clone(), "test-provider".to_string())
+            .await
+            .expect("state db should initialize");
+        let thread_id =
+            ThreadId::from_string("00000000-0000-0000-0000-000000000790").expect("valid thread id");
+        let metadata = test_thread_metadata(&codex_home, thread_id, codex_home.clone());
+
+        runtime
+            .upsert_thread(&metadata)
+            .await
+            .expect("initial upsert should succeed");
+
+        let next_cwd = codex_home.join("project");
+        let updated = runtime
+            .update_thread_cwd(thread_id, &next_cwd)
+            .await
+            .expect("cwd update should succeed");
+        assert!(updated, "cwd update should touch the thread row");
+
+        let persisted = runtime
+            .get_thread(thread_id)
+            .await
+            .expect("thread should load")
+            .expect("thread should exist");
+        assert_eq!(persisted.cwd, next_cwd);
     }
 
     #[tokio::test]

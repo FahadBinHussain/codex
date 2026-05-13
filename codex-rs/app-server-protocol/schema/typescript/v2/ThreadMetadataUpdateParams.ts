@@ -5,6 +5,10 @@ import type { ThreadMetadataGitInfoUpdateParams } from "./ThreadMetadataGitInfoU
 
 export type ThreadMetadataUpdateParams = { threadId: string,
 /**
+ * Move the stored thread to a different working directory/project root.
+ */
+cwd?: string | null,
+/**
  * Patch the stored Git metadata for this thread.
  * Omit a field to leave it unchanged, set it to `null` to clear it, or
  * provide a string to replace the stored value.

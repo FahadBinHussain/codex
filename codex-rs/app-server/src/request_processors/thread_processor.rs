@@ -1518,40 +1518,81 @@ impl ThreadRequestProcessor {
     ) -> Result<ThreadMetadataUpdateResponse, JSONRPCErrorError> {
         let ThreadMetadataUpdateParams {
             thread_id,
+            cwd,
             git_info,
         } = params;
 
         let thread_uuid = ThreadId::from_string(&thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
 
-        let Some(ThreadMetadataGitInfoUpdateParams {
-            sha,
-            branch,
-            origin_url,
-        }) = git_info
-        else {
-            return Err(invalid_request("gitInfo must include at least one field"));
-        };
-
-        if sha.is_none() && branch.is_none() && origin_url.is_none() {
-            return Err(invalid_request("gitInfo must include at least one field"));
+        let patch_field_count = usize::from(cwd.is_some()) + usize::from(git_info.is_some());
+        if patch_field_count == 0 {
+            return Err(invalid_request(
+                "metadata update must include at least one field",
+            ));
+        }
+        if patch_field_count > 1 {
+            return Err(invalid_request(
+                "metadata update must include only one field",
+            ));
         }
 
-        let git_sha = Self::normalize_thread_metadata_git_field(sha, "gitInfo.sha")?;
-        let git_branch = Self::normalize_thread_metadata_git_field(branch, "gitInfo.branch")?;
-        let git_origin_url =
-            Self::normalize_thread_metadata_git_field(origin_url, "gitInfo.originUrl")?;
+        let cwd_patch = cwd
+            .map(|cwd| {
+                let cwd = cwd.trim();
+                if cwd.is_empty() {
+                    return Err(invalid_request("cwd must not be empty"));
+                }
+                AbsolutePathBuf::relative_to_current_dir(cwd)
+                    .map(AbsolutePathBuf::into_path_buf)
+                    .map_err(|err| invalid_request(format!("invalid cwd `{cwd}`: {err}")))
+            })
+            .transpose()?;
 
-        let patch = StoreThreadMetadataPatch {
-            git_info: Some(StoreGitInfoPatch {
-                sha: git_sha,
-                branch: git_branch,
-                origin_url: git_origin_url,
-            }),
-            ..Default::default()
+        let patch = if let Some(cwd) = cwd_patch.clone() {
+            StoreThreadMetadataPatch {
+                cwd: Some(cwd),
+                ..Default::default()
+            }
+        } else {
+            let Some(ThreadMetadataGitInfoUpdateParams {
+                sha,
+                branch,
+                origin_url,
+            }) = git_info
+            else {
+                return Err(invalid_request("gitInfo must include at least one field"));
+            };
+
+            if sha.is_none() && branch.is_none() && origin_url.is_none() {
+                return Err(invalid_request("gitInfo must include at least one field"));
+            }
+
+            let git_sha = Self::normalize_thread_metadata_git_field(sha, "gitInfo.sha")?;
+            let git_branch = Self::normalize_thread_metadata_git_field(branch, "gitInfo.branch")?;
+            let git_origin_url =
+                Self::normalize_thread_metadata_git_field(origin_url, "gitInfo.originUrl")?;
+
+            StoreThreadMetadataPatch {
+                git_info: Some(StoreGitInfoPatch {
+                    sha: git_sha,
+                    branch: git_branch,
+                    origin_url: git_origin_url,
+                }),
+                ..Default::default()
+            }
         };
 
         let loaded_thread = self.thread_manager.get_thread(thread_uuid).await.ok();
+        if let (Some(loaded_thread), Some(cwd)) = (loaded_thread.as_ref(), cwd_patch.as_ref()) {
+            loaded_thread
+                .validate_turn_context_overrides(CodexThreadTurnContextOverrides {
+                    cwd: Some(cwd.clone()),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|err| invalid_request(err.to_string()))?;
+        }
         let updated_thread = {
             let _thread_list_state_permit = self.acquire_thread_list_state_permit().await?;
             if let Some(loaded_thread) = loaded_thread.as_ref() {
@@ -1574,6 +1615,12 @@ impl ThreadRequestProcessor {
             }
             .map_err(|err| thread_store_write_error("update thread metadata", err))?
         };
+        if let (Some(loaded_thread), Some(cwd)) = (loaded_thread.as_ref(), cwd_patch) {
+            loaded_thread
+                .update_cwd(cwd)
+                .await
+                .map_err(|err| invalid_request(err.to_string()))?;
+        }
         let (mut thread, _) = thread_from_stored_thread(
             updated_thread,
             self.config.model_provider_id.as_str(),

@@ -33,6 +33,7 @@ pub(super) async fn update_thread_metadata(
     params: UpdateThreadMetadataParams,
 ) -> ThreadStoreResult<StoredThread> {
     let field_count = usize::from(params.patch.name.is_some())
+        + usize::from(params.patch.cwd.is_some())
         + usize::from(params.patch.memory_mode.is_some())
         + usize::from(params.patch.git_info.is_some());
     if field_count > 1 {
@@ -49,7 +50,11 @@ pub(super) async fn update_thread_metadata(
     let resolved_rollout_path =
         resolve_rollout_path(store, thread_id, params.include_archived).await?;
     let name = params.patch.name;
+    let cwd = params.patch.cwd;
     let git_info = params.patch.git_info;
+    if let Some(cwd) = cwd.as_ref() {
+        apply_thread_cwd_to_rollout(resolved_rollout_path.path.as_path(), thread_id, cwd).await?;
+    }
     if let Some(memory_mode) = params.patch.memory_mode {
         apply_thread_memory_mode(resolved_rollout_path.path.as_path(), thread_id, memory_mode)
             .await?;
@@ -69,6 +74,9 @@ pub(super) async fn update_thread_metadata(
 
     if let Some(name) = name {
         apply_thread_name(store, thread_id, name).await?;
+    }
+    if let Some(cwd) = cwd.as_ref() {
+        apply_thread_cwd(store, thread_id, cwd).await?;
     }
 
     let resolved_git_info = match git_info {
@@ -147,7 +155,34 @@ pub(super) async fn update_thread_metadata(
     if let Some(((sha, branch, origin_url), _memory_mode)) = resolved_git_info {
         thread.git_info = git_info_from_parts(sha, branch, origin_url);
     }
+    if let Some(cwd) = cwd {
+        thread.cwd = cwd;
+    }
     Ok(thread)
+}
+
+async fn apply_thread_cwd(
+    store: &LocalThreadStore,
+    thread_id: ThreadId,
+    cwd: &Path,
+) -> ThreadStoreResult<()> {
+    let Some(state_db) = store.state_db().await else {
+        return Ok(());
+    };
+    let cwd = codex_rollout::state_db::normalize_cwd_for_state_db(cwd);
+    let updated = state_db
+        .update_thread_cwd(thread_id, cwd.as_path())
+        .await
+        .map_err(|err| ThreadStoreError::Internal {
+            message: format!("failed to set thread cwd for thread {thread_id}: {err}"),
+        })?;
+    if updated {
+        Ok(())
+    } else {
+        Err(ThreadStoreError::Internal {
+            message: format!("thread metadata unavailable before cwd update: {thread_id}"),
+        })
+    }
 }
 
 async fn apply_thread_git_info(
@@ -233,6 +268,35 @@ async fn apply_thread_git_info_to_rollout(
         .await
         .map_err(|err| ThreadStoreError::Internal {
             message: format!("failed to set thread git metadata: {err}"),
+        })
+}
+
+async fn apply_thread_cwd_to_rollout(
+    rollout_path: &Path,
+    thread_id: ThreadId,
+    cwd: &Path,
+) -> ThreadStoreResult<()> {
+    let mut session_meta =
+        read_session_meta_line(rollout_path)
+            .await
+            .map_err(|err| ThreadStoreError::Internal {
+                message: format!("failed to set thread cwd: {err}"),
+            })?;
+    if session_meta.meta.id != thread_id {
+        return Err(ThreadStoreError::Internal {
+            message: format!(
+                "failed to set thread cwd: rollout session metadata id mismatch: expected {thread_id}, found {}",
+                session_meta.meta.id
+            ),
+        });
+    }
+
+    session_meta.git = None;
+    session_meta.meta.cwd = cwd.to_path_buf();
+    append_rollout_item_to_path(rollout_path, &RolloutItem::SessionMeta(session_meta))
+        .await
+        .map_err(|err| ThreadStoreError::Internal {
+            message: format!("failed to set thread cwd: {err}"),
         })
 }
 
@@ -438,6 +502,60 @@ mod tests {
             .await
             .expect("thread memory mode should be readable");
         assert_eq!(memory_mode.as_deref(), Some("disabled"));
+    }
+
+    #[tokio::test]
+    async fn update_thread_metadata_sets_cwd_on_active_rollout() {
+        let home = TempDir::new().expect("temp dir");
+        let config = test_config(home.path());
+        let uuid = Uuid::from_u128(313);
+        let thread_id = ThreadId::from_string(&uuid.to_string()).expect("valid thread id");
+        let path =
+            write_session_file(home.path(), "2025-01-03T18-45-00", uuid).expect("session file");
+        let runtime = codex_state::StateRuntime::init(
+            home.path().to_path_buf(),
+            config.default_model_provider_id.clone(),
+        )
+        .await
+        .expect("state db should initialize");
+        let store = LocalThreadStore::new(config.clone(), Some(runtime.clone()));
+        let next_cwd = home.path().join("target-project");
+
+        let thread = store
+            .update_thread_metadata(UpdateThreadMetadataParams {
+                thread_id,
+                patch: ThreadMetadataPatch {
+                    cwd: Some(next_cwd.clone()),
+                    ..Default::default()
+                },
+                include_archived: false,
+            })
+            .await
+            .expect("set thread cwd");
+
+        assert_eq!(thread.thread_id, thread_id);
+        assert_eq!(thread.cwd, next_cwd);
+        let appended = last_rollout_item(path.as_path());
+        assert_eq!(appended["type"], "session_meta");
+        assert_eq!(appended["payload"]["id"], thread_id.to_string());
+        assert_eq!(appended["payload"]["cwd"], next_cwd.display().to_string());
+
+        let metadata = runtime
+            .get_thread(thread_id)
+            .await
+            .expect("thread metadata should be readable")
+            .expect("thread metadata should exist");
+        assert_eq!(metadata.cwd, next_cwd);
+
+        let read = store
+            .read_thread(ReadThreadParams {
+                thread_id,
+                include_archived: false,
+                include_history: false,
+            })
+            .await
+            .expect("read thread after cwd update");
+        assert_eq!(read.cwd, next_cwd);
     }
 
     #[tokio::test]

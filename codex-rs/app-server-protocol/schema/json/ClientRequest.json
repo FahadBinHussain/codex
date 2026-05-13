@@ -3621,6 +3621,13 @@
     },
     "ThreadMetadataUpdateParams": {
       "properties": {
+        "cwd": {
+          "description": "Move the stored thread to a different working directory/project root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "gitInfo": {
           "anyOf": [
             {

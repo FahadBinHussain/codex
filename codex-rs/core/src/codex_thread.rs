@@ -236,6 +236,17 @@ impl CodexThread {
             .await
     }
 
+    /// Update the default working directory for future turns in this live thread.
+    pub async fn update_cwd(&self, cwd: PathBuf) -> ConstraintResult<()> {
+        self.codex
+            .session
+            .update_settings(SessionSettingsUpdate {
+                cwd: Some(cwd),
+                ..Default::default()
+            })
+            .await
+    }
+
     /// Validate persistent turn context overrides without committing them.
     pub async fn validate_turn_context_overrides(
         &self,

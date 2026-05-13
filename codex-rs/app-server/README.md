@@ -130,7 +130,7 @@ Example with notification opt-out:
 - `thread/read` — read a stored thread by id without resuming it; optionally include turns via `includeTurns`. The returned `thread` includes `status` (`ThreadStatus`), defaulting to `notLoaded` when the thread is not currently loaded.
 - `thread/turns/list` — experimental; page through a stored thread’s turn history without resuming it; supports cursor-based pagination with `sortDirection`, `itemsView`, `nextCursor`, and `backwardsCursor`.
 - `thread/turns/items/list` — experimental; reserved for paging full items for one turn. The API shape is present, but app-server currently returns an unsupported-method JSON-RPC error.
-- `thread/metadata/update` — patch stored thread metadata in sqlite; currently supports updating persisted `gitInfo` fields and returns the refreshed `thread`.
+- `thread/metadata/update` — patch stored thread metadata in sqlite; currently supports moving a thread to a new `cwd` or updating persisted `gitInfo` fields, and returns the refreshed `thread`.
 - `thread/memoryMode/set` — experimental; set a thread’s persisted memory eligibility to `"enabled"` or `"disabled"` for either a loaded thread or a stored rollout; returns `{}` on success.
 - `memory/reset` — experimental; clear the current `CODEX_HOME/memories` directory and reset persisted memory stage data in sqlite while preserving existing thread memory modes; returns `{}` on success.
 - `thread/goal/set` — create or update the single persisted goal for a materialized thread; returns the current goal and emits `thread/goal/updated`.
@@ -436,25 +436,36 @@ This method currently returns JSON-RPC `-32601` with message `thread/turns/items
 
 ### Example: Update stored thread metadata
 
-Use `thread/metadata/update` to patch sqlite-backed metadata for a thread without resuming it. Today this supports persisted `gitInfo`; omitted fields are left unchanged, while explicit `null` clears a stored value.
+Use `thread/metadata/update` to patch sqlite-backed metadata for a thread without resuming it. Today this supports moving the stored thread to a new `cwd` or patching persisted `gitInfo`; omitted `gitInfo` fields are left unchanged, while explicit `null` clears a stored value. Send only one metadata field per request.
 
 ```json
 { "method": "thread/metadata/update", "id": 24, "params": {
     "threadId": "thr_123",
-    "gitInfo": { "branch": "feature/sidebar-pr" }
+    "cwd": "/path/to/project"
 } }
 { "id": 24, "result": {
+    "thread": {
+        "id": "thr_123",
+        "cwd": "/path/to/project"
+    }
+} }
+
+{ "method": "thread/metadata/update", "id": 25, "params": {
+    "threadId": "thr_123",
+    "gitInfo": { "branch": "feature/sidebar-pr" }
+} }
+{ "id": 25, "result": {
     "thread": {
         "id": "thr_123",
         "gitInfo": { "sha": null, "branch": "feature/sidebar-pr", "originUrl": null }
     }
 } }
 
-{ "method": "thread/metadata/update", "id": 25, "params": {
+{ "method": "thread/metadata/update", "id": 26, "params": {
     "threadId": "thr_123",
     "gitInfo": { "branch": null }
 } }
-{ "id": 25, "result": {
+{ "id": 26, "result": {
     "thread": {
         "id": "thr_123",
         "gitInfo": null

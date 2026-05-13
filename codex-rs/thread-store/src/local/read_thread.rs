@@ -56,6 +56,7 @@ pub(super) async fn read_thread(
             if thread.name.is_some() {
                 rollout_thread.name = thread.name;
             }
+            rollout_thread.cwd = thread.cwd;
             rollout_thread.git_info = thread.git_info;
             thread = rollout_thread;
         }

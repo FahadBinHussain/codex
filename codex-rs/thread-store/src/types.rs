@@ -366,6 +366,8 @@ pub struct GitInfoPatch {
 pub struct ThreadMetadataPatch {
     /// Replacement user-facing thread name.
     pub name: Option<String>,
+    /// Replacement working directory/project root.
+    pub cwd: Option<PathBuf>,
     /// Replacement thread memory behavior.
     pub memory_mode: Option<MemoryMode>,
     /// Optional Git metadata patch.
